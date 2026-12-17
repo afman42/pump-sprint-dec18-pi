@@ -81,7 +81,7 @@ class Driver:
         if o["side"] == "buy":
             self.seen_buys += 1
             amt = int(o["quote_lamports"])
-            if amt == 100_000_000:
+            if amt == 50_000_000:
                 self.main_buys += 1
             if cur is None or self.cash < amt + TX_FEE:
                 fills.append({"client_id": o["client_id"], "mint": mint, "side": "buy",
@@ -151,20 +151,20 @@ def scenario():
                    create(MINT2, 1000, 30 * SOL, 10**15, 10**15)],
             extra_fills=[])
     slot = 1010
-    rq = 5 * SOL
+    rq = 8 * SOL
     rt = 10**12
     vq, vt = d.curves[MINT]
-    for i in range(40):
+    for i in range(80):
         slot += 3
         vq += 40_000_000
         vt -= 6 * 10**9
         rq += 40_000_000
         d.curves[MINT] = [vq, vt]
-        user = ("B%d" % (i % 8)).ljust(40, "x")
+        user = ("B%d" % (i % 10)).ljust(40, "x")
         orders = d.batch(slot, [trade(MINT, slot, True, 40_000_000, user, vq, vt, rq, rt)],
                          extra_fills=d.pending_fills)
         assert all(o["side"] in ("buy", "sell") for o in orders)
-    assert d.seen_buys >= 1, "no entry on momentum mint"
+    assert d.main_buys >= 1, "no entry on momentum mint"
 
     # malformed-but-shim-valid events must not crash the bot
     d.batch(slot + 1, [
@@ -203,8 +203,8 @@ def scenario():
             if o["side"] == "buy" and int(o["quote_lamports"]) == 20_000_000:
                 probes += 1
     assert probes >= 1, "no breadth probe on mature curve"
-    assert d.main_buys >= 1, "no full-size momentum entry captured"
-    # probe exits after ~60 slots
+    assert probes >= 1, "no breadth probe on mature curve"
+    # probe exits after ~40 slots
     slot += 90
     d.batch(slot, [], extra_fills=d.pending_fills)
     # end of window: flatten everything

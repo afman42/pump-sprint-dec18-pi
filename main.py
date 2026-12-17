@@ -17,42 +17,44 @@ import makefun_bot  # noqa: E402
 SOL = 1_000_000_000
 
 # entry filters
-MIN_LIQ = 5 * SOL
-MIN_TRADES = 24
-MIN_AGE_SLOTS = 120
+MIN_LIQ = 8 * SOL
+MIN_TRADES = 40
+MIN_AGE_SLOTS = 180
 WIN = 120
-MIN_RECENT_BUYERS = 6
-RECENT_BUY_X_SELL = 2
-NEAR_HIGH_BPS = 9200          # price >= 92% of window high (within 8%)
-WHALE_BPS = 6000              # one buyer <= 60% of recent buys
-INFLOW_MIN_BPS = 100          # recent net inflow >= 1% of real quote reserves
+MIN_RECENT_BUYERS = 8
+RECENT_BUY_X_SELL = 3
+NEAR_HIGH_BPS = 9500          # price >= 95% of window high (within 5%)
+MAX_RUNUP_BPS = 16000         # avoid blow-off tops: price <= 1.6x window start
+WHALE_BPS = 4000              # one buyer <= 40% of recent buys
+INFLOW_MIN_BPS = 500          # recent net inflow >= 5% of real quote reserves
 
 # sizing
-FIRST_BUY = 100_000_000       # 0.10 SOL
-PYRAMID = 60_000_000          # 0.06 SOL
-PER_MINT_CAP = 300_000_000    # 0.30 SOL
-TOTAL_EXPOSURE_CAP = 2_000_000_000  # 2.0 SOL
-MIN_BUY = 20_000_000
+FIRST_BUY = 50_000_000        # 0.05 SOL
+PYRAMID = 30_000_000          # 0.03 SOL
+PER_MINT_CAP = 150_000_000    # 0.15 SOL
+TOTAL_EXPOSURE_CAP = 1_000_000_000  # 1.0 SOL
+MIN_BUY = 10_000_000
 BUY_SLIP_BPS = 300
 SELL_SLIP_BPS = 500
 
 # exits
-STOP_BPS = 9000               # -10%
-STOP_TIGHT_BPS = 9400         # -6% when brake on
-TRAIL_ARM_BPS = 11000         # arm after +10%
-TRAIL_RETREAT_BPS = 9000      # exit on 10% retreat from peak
-TP_BPS = 14500                # +45%
-TIME_EXIT_SLOTS = 750
-COLLAPSE_SELL_X = 3
+STOP_BPS = 9400               # -6%
+STOP_TIGHT_BPS = 9600         # -4% when brake on
+TRAIL_ARM_BPS = 10800         # arm after +8%
+TRAIL_RETREAT_BPS = 9200      # exit on 8% retreat from peak
+TP_BPS = 13000                # +30%
+TIME_EXIT_SLOTS = 300
+REENTRY_COOLDOWN = 900        # slots before re-buying a mint we exited
+COLLAPSE_SELL_X = 2
 
 # probes
-PROBE_TARGET = 26
+PROBE_TARGET = 28
 PROBE_SIZE = 20_000_000       # 0.02 SOL
-PROBE_INTERVAL = 1200
-PROBE_HOLD = 60
-PROBE_TP_BPS = 10400
-PROBE_STOP_BPS = 9600
-PROBE_MAX_EXPOSURE = 1_000_000_000
+PROBE_INTERVAL = 400
+PROBE_HOLD = 40
+PROBE_TP_BPS = 10300
+PROBE_STOP_BPS = 9700
+PROBE_MAX_EXPOSURE = 800_000_000
 
 # end of window
 NO_BUY_AFTER = 45_000
@@ -166,24 +168,16 @@ def held_value(state, mint, holding):
     return holding.token_amount * curve.virtual_quote_reserves // curve.virtual_token_reserves
 
 def exposure(state):
-    total = 0
-    for mint, h in state.positions.items():
-        total += held_value(state, mint, h)
-    for p in state.pending.values():
-        if p.order["side"] == "buy":
-            total += _int(p.order["quote_lamports"])
-    return total
+    held = sum(held_value(state, m, h) for m, h in state.positions.items())
+    pend = sum(_int(p.order["quote_lamports"]) for p in state.pending.values() if p.order["side"] == "buy")
+    return held + pend
 
 def update_brake(state):
-    eq = state.cash
-    for mint, h in state.positions.items():
-        eq += held_value(state, mint, h)
+    eq = state.cash + sum(held_value(state, m, h) for m, h in state.positions.items())
     peak = ST["peak_eq"] = max(ST["peak_eq"], eq)
-    if peak <= 0:
-        return ST["brake"]
-    if eq * 10_000 < peak * BRAKE_ON_BPS:
+    if peak > 0 and eq * 10_000 < peak * BRAKE_ON_BPS:
         ST["brake"] = True
-    elif eq * 10_000 >= peak * BRAKE_OFF_BPS:
+    elif peak > 0 and eq * 10_000 >= peak * BRAKE_OFF_BPS:
         ST["brake"] = False
     return ST["brake"]
 
@@ -338,7 +332,9 @@ def hot(mint, curve, slot):
     if st["distinct"] < MIN_RECENT_BUYERS or st["buy_lam"] < st["sell_lam"] * RECENT_BUY_X_SELL:
         return False
     price = curve_price(curve)
-    return price * 10_000 >= st["high"] * NEAR_HIGH_BPS and price > st["start_p"]
+    if price * 10_000 < st["high"] * NEAR_HIGH_BPS or price <= st["start_p"]:
+        return False
+    return price * 10_000 <= st["start_p"] * MAX_RUNUP_BPS
 
 def mature(curve, slot):
     return (not curve.complete and curve.real_quote_reserves >= MIN_LIQ
@@ -365,7 +361,7 @@ def entries(state, slot, room):
             continue
         if mint in state.positions or mint in taken:
             continue
-        if slot - ST["meta"].get(mint, {}).get("last_exit", -10**9) < 300:
+        if slot - ST["meta"].get(mint, {}).get("last_exit", -10**9) < REENTRY_COOLDOWN:
             continue
         if has_pending(state, mint, "buy") or has_pending(state, mint, "sell"):
             continue
@@ -382,14 +378,16 @@ def entries(state, slot, room):
         free -= amount + tx
         slots_free -= 1
         ex += amount
-    if (not out and slots_free > 0 and free > PROBE_SIZE + tx
+    if (len(out) < room and slots_free > 0 and free > PROBE_SIZE + tx
             and len(ST["bought"]) < PROBE_TARGET and ex <= PROBE_MAX_EXPOSURE
             and (ST["probe_slot"] is None or slot - ST["probe_slot"] >= PROBE_INTERVAL)):
         best = None
         best_liq = -1
         for relaxed in (False, True):
             for mint, curve in state.curves.items():
-                if mint in state.positions or has_pending(state, mint, "buy") or has_pending(state, mint, "sell"):
+                if mint in state.positions or mint in ST["bought"]:
+                    continue
+                if has_pending(state, mint, "buy") or has_pending(state, mint, "sell"):
                     continue
                 if state.max_buy_lamports(mint) < PROBE_SIZE:
                     continue
