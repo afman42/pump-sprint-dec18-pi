@@ -16,55 +16,57 @@ import makefun_bot  # noqa: E402
 
 SOL = 1_000_000_000
 
-# entry filters
-MIN_LIQ = 8 * SOL
-MIN_TRADES = 40
-MIN_AGE_SLOTS = 180
-WIN = 120
-MIN_RECENT_BUYERS = 8
-RECENT_BUY_X_SELL = 3
-NEAR_HIGH_BPS = 9500          # price >= 95% of window high (within 5%)
-MAX_RUNUP_BPS = 16000         # avoid blow-off tops: price <= 1.6x window start
-WHALE_BPS = 4000              # one buyer <= 40% of recent buys
-INFLOW_MIN_BPS = 500          # recent net inflow >= 5% of real quote reserves
+# ------------------------------------------------------- strategy configuration
+# All tunables live here; every rule below reads only these names.
 
-# sizing
-FIRST_BUY = 50_000_000        # 0.05 SOL
-PYRAMID = 30_000_000          # 0.03 SOL
-PER_MINT_CAP = 150_000_000    # 0.15 SOL
-TOTAL_EXPOSURE_CAP = 1_000_000_000  # 1.0 SOL
-MIN_BUY = 10_000_000
+# Entry confirmation: only mature, liquid curves with broad, buy-led recent flow.
+MIN_LIQ = 8 * SOL                     # real quote reserves floor
+MIN_TRADES = 40                       # lifetime trades on the curve
+MIN_AGE_SLOTS = 180                   # curve age floor
+WIN = 120                             # recent-flow window, in slots
+MIN_RECENT_BUYERS = 8                 # distinct buyers in the window
+RECENT_BUY_X_SELL = 3                 # buy volume / count >= 3x sell
+NEAR_HIGH_BPS = 9500                  # price within 5% of window high
+MAX_RUNUP_BPS = 16000                 # skip blow-off tops (>1.6x window start)
+WHALE_BPS = 4000                      # top buyer <= 40% of recent buys
+INFLOW_MIN_BPS = 500                  # net inflow >= 5% of real reserves
+
+# Position sizing and slippage (lamports / bps).
+FIRST_BUY = 50_000_000                # 0.05 SOL initial stake
+PYRAMID = 30_000_000                  # 0.03 SOL add-on
+PER_MINT_CAP = 150_000_000            # 0.15 SOL max cost per mint
+TOTAL_EXPOSURE_CAP = 1_000_000_000    # 1.0 SOL across all open positions
+MIN_BUY = 10_000_000                  # smallest worthwhile main entry
 BUY_SLIP_BPS = 300
 SELL_SLIP_BPS = 500
 
-# exits
-STOP_BPS = 9400               # -6%
-STOP_TIGHT_BPS = 9600         # -4% when brake on
-TRAIL_ARM_BPS = 10800         # arm after +8%
-TRAIL_RETREAT_BPS = 9200      # exit on 8% retreat from peak
-TP_BPS = 13000                # +30%
-TIME_EXIT_SLOTS = 300
-REENTRY_COOLDOWN = 900        # slots before re-buying a mint we exited
-COLLAPSE_SELL_X = 2
+# Whole-position exits: stop, trailing stop, take profit, time, flow collapse.
+STOP_BPS = 9400                       # -6% stop
+STOP_TIGHT_BPS = 9600                 # -4% stop while brake is on
+TRAIL_ARM_BPS = 10800                 # arm trailing after +8%
+TRAIL_RETREAT_BPS = 9200              # exit on 8% retreat from peak
+TP_BPS = 13000                        # +30% take profit
+TIME_EXIT_SLOTS = 300                 # max holding time
+REENTRY_COOLDOWN = 900                # slots before re-buying an exited mint
+COLLAPSE_SELL_X = 2                   # sell pressure > 2x buys while below cost
 
-# probes
-PROBE_TARGET = 28
-PROBE_SIZE = 20_000_000       # 0.02 SOL
-PROBE_INTERVAL = 400
-PROBE_HOLD = 40
-PROBE_TP_BPS = 10300
-PROBE_STOP_BPS = 9700
-PROBE_MAX_EXPOSURE = 800_000_000
+# Breadth probes: small round-trips so >=20 distinct coins are traded.
+PROBE_TARGET, PROBE_SIZE = 28, 20_000_000   # target mints, 0.02 SOL each
+PROBE_INTERVAL = 400                  # slots between probe batches
+PROBE_HOLD = 40                       # max probe holding time
+PROBE_TP_BPS = 10300                  # +3% probe take profit
+PROBE_STOP_BPS = 9700                 # -3% probe stop
+PROBE_MAX_EXPOSURE = 800_000_000      # skip probes when exposure is higher
 
-# end of window
+# End of replay window: stop buying, then flatten everything.
 NO_BUY_AFTER = 45_000
 FLATTEN_AFTER = 51_000
 
-# brake
-BRAKE_ON_BPS = 8500           # -15% from peak equity
-BRAKE_OFF_BPS = 9700
+# Equity-drawdown brake.
+BRAKE_ON_BPS = 8500                   # -15% from peak equity
+BRAKE_OFF_BPS = 9700                  # re-enable once back within 3%
 
-RECENT_KEEP = WIN * 4
+RECENT_KEEP = WIN * 4                 # cap on stored trade tuples per mint
 
 ST = {
     "recent": {},      # mint -> bounded list of (slot, is_buy, lamports, buyer, vq, vt)
